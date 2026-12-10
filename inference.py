@@ -149,7 +149,14 @@ def _load_expression_models(models: Path) -> Tuple[Optional[object], Optional[ob
     fer_path = models / "fer" / "emotion-ferplus-8.onnx"
     try:
         _require(fer_path)
-        fer = ort.InferenceSession(str(fer_path), providers=["CPUExecutionProvider"])
+        session_options = ort.SessionOptions()
+        session_options.intra_op_num_threads = 1
+        session_options.inter_op_num_threads = 1
+        fer = ort.InferenceSession(
+            str(fer_path),
+            sess_options=session_options,
+            providers=["CPUExecutionProvider"],
+        )
     except Exception as exc:
         notes.append(f"FERPlus unavailable: {exc}")
 
@@ -170,6 +177,8 @@ def load_bundle(base_dir) -> Bundle:
     models = Path(base_dir) / "models"
     cfg = load_config(models / "fusion_config.json")
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    torch.set_num_threads(1)
+    cv2.setNumThreads(1)
 
     yunet_path = _require(models / "face_detection_yunet_2026may.onnx")
     yunet = cv2.FaceDetectorYN.create(
@@ -250,13 +259,16 @@ def detect_face(b: Bundle, frame_bgr: np.ndarray) -> Tuple[Optional[FaceCrop], L
 
 @torch.inference_mode()
 def embed_faces(b: Bundle, crops_bgr: Sequence[np.ndarray]) -> np.ndarray:
-    tensors = []
-    for crop in crops_bgr:
+    x = torch.empty(
+        (len(crops_bgr), 3, FACE_INPUT, FACE_INPUT),
+        dtype=torch.float32,
+    )
+    for i, crop in enumerate(crops_bgr):
         rgb = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
         rgb = cv2.resize(rgb, (FACE_INPUT, FACE_INPUT), interpolation=cv2.INTER_AREA)
         t = torch.from_numpy(rgb).permute(2, 0, 1).float() / 255.0
-        tensors.append(TF.normalize(t, list(IMAGENET_MEAN), list(IMAGENET_STD)))
-    x = torch.stack(tensors).to(b.device)
+        x[i] = TF.normalize(t, list(IMAGENET_MEAN), list(IMAGENET_STD))
+    x = x.to(b.device)
     return b.encoder(x).cpu().numpy().astype(np.float32)
 
 
@@ -475,7 +487,7 @@ def decode_audio(path) -> Optional[np.ndarray]:
 
     if not chunks:
         return None
-    return np.concatenate(chunks).astype(np.float32)
+    return np.concatenate(chunks)
 
 
 # =============================================================================
