@@ -8,8 +8,7 @@ file only handles the interface, the live buffers and rendering.
 import os
 import sys
 import tempfile
-import threading
-from collections import Counter, deque
+from collections import Counter
 
 import cv2
 import numpy as np
@@ -22,6 +21,7 @@ if BASE_DIR not in sys.path:
 
 import inference as inf
 from inference import Evidence  # noqa: E402
+from live_buffers import LiveState  # noqa: E402
 from decision import (  # noqa: E402
     LABEL_INCONCLUSIVE,
     LABEL_NO_STRESS,
@@ -115,47 +115,11 @@ st.markdown(
 # Live buffers
 # =============================================================================
 
-class LiveState:
-    def __init__(self) -> None:
-        self.lock = threading.Lock()
-        self.frames: deque = deque(maxlen=LIVE_BUFFER_FRAMES)
-        self.audio: deque = deque(maxlen=400)
-        self.sample_rate = None
-        # Smoothed values, updated by the fragment on each refresh.
-        self.face = None
-        self.voice = None
-
-    def add_frame(self, frame_bgr) -> None:
-        with self.lock:
-            self.frames.append(frame_bgr)
-
-    def add_audio(self, samples, sample_rate) -> None:
-        with self.lock:
-            self.audio.append(samples)
-            self.sample_rate = sample_rate
-
-    def snapshot(self):
-        with self.lock:
-            frames = list(self.frames)
-            chunks = list(self.audio)
-            sr = self.sample_rate
-        audio = None
-        if chunks and sr:
-            data = np.concatenate(chunks)
-            audio = data[-int(LIVE_AUDIO_WINDOW_S * sr):]
-        return frames, audio, sr
-
-    def reset(self) -> None:
-        with self.lock:
-            self.frames.clear()
-            self.audio.clear()
-            self.sample_rate = None
-        self.face = None
-        self.voice = None
-
-
 if "live_state" not in st.session_state:
-    st.session_state.live_state = LiveState()
+    st.session_state.live_state = LiveState(
+        max_frames=LIVE_BUFFER_FRAMES,
+        audio_window_s=LIVE_AUDIO_WINDOW_S,
+    )
 live_state: LiveState = st.session_state.live_state
 
 
@@ -367,7 +331,7 @@ if mode == "📁 Upload Video":
                         try:
                             suffix = os.path.splitext(uploaded.name)[1] or ".mp4"
                             with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-                                tmp.write(uploaded.getvalue())
+                                tmp.write(uploaded.getbuffer())
                                 path = tmp.name
                             ev = inf.analyze_video(bundle, path)
                             st.session_state["upload_result"] = {
@@ -470,7 +434,7 @@ else:
 
                 @st.fragment(run_every=LIVE_REFRESH)
                 def live_panel():
-                    frames, audio, sr = live_state.snapshot()
+                    frames, audio, sr = live_state.snapshot(CFG.n_face_frames)
                     if not frames:
                         st.info("Waiting for camera frames...")
                         return
